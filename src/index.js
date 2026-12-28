@@ -27,6 +27,7 @@ import { registerWebhookSubscription } from './rc-subscription.js';
 import { getAuthStatus } from './rc-auth.js';
 import { rcFetch } from './rc-auth.js';
 import { endedCallWebhookEnabled, forwardEndedCall } from './ended-call-webhook.js';
+import { callEndedBeforeListening, isTerminalSessionError } from './supervise-errors.js';
 import { getActiveMeetings, superviseMeeting, startMeetingMonitor, stopMeeting, reconnectMeeting, stopAllMeetings } from './meeting-service.js';
 
 const app = express();
@@ -114,11 +115,20 @@ app.post('/api/supervise', authMiddleware, async (req, res) => {
       supervisedPartyId: superviseResult?.party?.id || null,
     });
   } catch (err) {
-    console.error('[api] Supervise error:', err);
-    void reportError('start-call-transcript', 'could not start a call transcript', err);
     const callId = req.body?.telephonySessionId;
     if (callId) removeCall(callId);
 
+    if (callEndedBeforeListening(err)) {
+      console.log(`[api] Call ended before supervision started session=${callId}: ${err.message}`);
+      return res.status(410).json({
+        error: 'Call ended before listening started',
+        ended: true,
+        details: err.message,
+      });
+    }
+
+    console.error('[api] Supervise error:', err);
+    void reportError('start-call-transcript', 'could not start a call transcript', err);
     res.status(500).json({
       error: 'Failed to start supervision',
       details: err.message,
@@ -254,10 +264,6 @@ function sleep(ms) {
 
 function isWrongStateError(err) {
   return err?.message?.includes('TAS-102') || err?.message?.includes('WrongState');
-}
-
-function isTerminalSessionError(err) {
-  return err?.message?.includes('CMN-102') || err?.message?.includes('sessionId] is not found') || err?.message?.includes('failed (404)');
 }
 
 function isRateLimitError(err) {
